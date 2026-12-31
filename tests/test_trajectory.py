@@ -1387,3 +1387,22 @@ def test_review_indented_cells_share_literal_and_refusal_rules(tmp_path: Path, c
     else:
         assert Trajectory.load(source).records()[0]["observation"] == expected
     assert source.read_bytes() == before
+
+
+def test_exact_lookup_matches_complete_action_and_environment(tmp_path: Path) -> None:
+    trajectory = Trajectory(iteration_dir=tmp_path)
+    action = {"x": 1, "revision": {"source": "a" * 40}}
+    trajectory.append(
+        step=1,
+        action=action,
+        reward=1.0,
+        observation={"metric": 1.0},
+        env_params={"seed": 2},
+        status="completed",
+    )
+    assert trajectory.find(action={"x": 1}) is not None
+    assert trajectory.find_exact(action={"x": 1}) is None
+    assert trajectory.find_exact(action=action, env_params={}, status="completed") is None
+    result = trajectory.find_exact(action=action, env_params={"seed": 2}, status="completed")
+    assert result is not None and result.step == 1
+    assert next(iter(trajectory.records()))["status"] == "completed"

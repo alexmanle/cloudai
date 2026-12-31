@@ -474,6 +474,13 @@ class Trajectory:
 
     def find(self, **values: object) -> pd.Series | None:
         """Return a copy of the first row matching all supplied domain values."""
+        return self._find(values, exact=False)
+
+    def find_exact(self, **values: object) -> pd.Series | None:
+        """Match complete domains, including mapping keys, rather than a subset."""
+        return self._find(values, exact=True)
+
+    def _find(self, values: Mapping[str, object], *, exact: bool) -> pd.Series | None:
         criteria: dict[str, object] = {}
         for domain, value in values.items():
             for field, field_value in _flatten_value(domain, value).items():
@@ -503,9 +510,10 @@ class Trajectory:
         bucket = index.get(tuple(_hashable_key(criteria[field]) for field in fields), ())
         record = next(
             (
-                candidate
-                for candidate in (self._rows[position] for position in bucket)
-                if all(_values_match_exact(candidate[field], criteria[field]) for field in fields)
+                self._rows[position]
+                for position in bucket
+                if all(_values_match_exact(self._rows[position][field], criteria[field]) for field in fields)
+                and (not exact or self._matches_domains(position, values))
             ),
             None,
         )
@@ -514,6 +522,18 @@ class Trajectory:
             return None
         logging.debug("Found matching trajectory row at step %s for %s.", record["step"], values)
         return _copy_series(lazy.pd.Series(record, dtype=object))
+
+    def _matches_domains(self, position: int, values: Mapping[str, object]) -> bool:
+        record = self._record_at(position)
+        for domain, value in values.items():
+            actual = record.get(domain, {})
+            if domain not in self._core_domains:
+                # Metadata uses dotted paths, while core actions retain original keys.
+                actual = _flatten_value(domain, actual)
+                value = _flatten_value(domain, value)
+            if not _values_match_exact(actual, value):
+                return False
+        return True
 
     @staticmethod
     def values_match(left: object, right: object) -> bool:
