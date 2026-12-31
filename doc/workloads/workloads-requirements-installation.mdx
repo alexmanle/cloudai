@@ -7,6 +7,35 @@ For native Fio, install `fio` on the execution host. For Slurm container workloa
 container runtime and verify that compute nodes can access the selected public image and mounted data.
 See [Set up your execution environment](/guides/environment) for system setup and [CLI reference](/reference/cli) for prerequisite installation commands.
 
+## Git source revisions
+
+An installed `GitRepo` can prepare a different source revision for execution while preserving its
+original checkout. `resolve_commit(ref)` resolves a locally available branch, tag, or commit to a
+full commit ID. Use that ID in agent actions and cache keys so moving references cannot reuse stale results.
+
+`worktree(ref, path)` returns a context manager yielding a separate `GitRepo` at a detached worktree.
+The destination must not exist. The yielded repository has the resolved commit and its own `installed_path`,
+while preserving the original container mount location and other repository settings:
+
+```python
+commit = repository.resolve_commit("candidate")
+with repository.worktree(commit, output_path / "source") as checkout:
+    execute_with_source(checkout)
+```
+
+Use the yielded object directly for execution. The context initializes submodules according to
+`init_submodules`; builds and package installation remain the workload's responsibility. Context exit
+removes the owned worktree, including trial-created files, and its Git registration. Failed checkout or
+submodule setup also cleans up the worktree. Git and cleanup errors propagate to the caller.
+
+References resolve from the local repository; the helper does not fetch candidate commits. CloudAIx
+can create agent commits in another worktree sharing that repository, or explicitly import submissions.
+Agent file policies and commit acceptance remain with the extension.
+
+Worktrees share Git metadata and object storage. Containerized Git commands also need access to the
+common Git directory at Git's recorded paths. Source-file access uses the existing repository mount.
+Use the helper inside `prepare_trial()` so CloudAI retains its context through asynchronous execution.
+
 <Anchor id="authenticate-to-ngc-when-required" />
 
 ## Authenticate to NGC when required

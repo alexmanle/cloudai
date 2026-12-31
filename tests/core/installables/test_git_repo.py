@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import subprocess
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Iterator
@@ -59,6 +60,45 @@ def git(
         patch.object(GitRepo, "ensure_submodules_state", ensure_submodules_state_mock),
     ):
         yield git_unmocked
+
+
+def git_command(path: Path, *args: str) -> str:
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "pack.threads=1",
+            *args,
+        ],
+        cwd=path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> GitRepo:
+    path = tmp_path / "repository"
+    path.mkdir()
+    git_command(path, "init")
+    (path / "candidate.txt").write_text("baseline")
+    git_command(path, "add", ".")
+    git_command(path, "commit", "-m", "baseline")
+    baseline = git_command(path, "rev-parse", "HEAD")
+    git_command(path, "checkout", "-b", "candidate")
+    (path / "candidate.txt").write_text("candidate")
+    git_command(path, "commit", "-am", "candidate")
+    git_command(path, "checkout", "--detach", baseline)
+    return GitRepo(url=str(path), commit=baseline, installed_path=path)
 
 
 @pytest.mark.parametrize(
@@ -596,3 +636,75 @@ def test_uninstall_ok(installer: BaseInstaller, git: GitRepo):
     assert res.success
     assert not (installer.system.install_path / git.repo_name).exists()
     assert not git.installed_path
+
+
+@pytest.mark.parametrize("mount_as", [None, "/workspace/source"])
+def test_worktree_preserves_installed_checkout(repository: GitRepo, tmp_path: Path, mount_as: str | None):
+    repository.mount_as = mount_as
+    source = repository.installed_path
+    assert source is not None
+    original = repository.model_dump()
+    registered = git_command(source, "worktree", "list", "--porcelain")
+    commit = repository.resolve_commit("candidate")
+    (source / "candidate.txt").write_text("local changes")
+    destination = tmp_path / "trial" / "source"
+
+    with repository.worktree(commit, destination) as checkout:
+        assert checkout is not repository
+        assert checkout.commit == commit == git_command(destination, "rev-parse", "HEAD")
+        assert git_command(destination, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+        assert checkout.installed_path == destination
+        assert checkout.container_mount == repository.container_mount
+        assert (destination / "candidate.txt").read_text() == "candidate"
+        (destination / "untracked.txt").write_text("trial output")
+
+    assert not destination.exists()
+    assert git_command(source, "worktree", "list", "--porcelain") == registered
+    assert git_command(source, "rev-parse", "HEAD") == repository.commit
+    assert (source / "candidate.txt").read_text() == "local changes"
+    assert repository.model_dump() == original
+
+
+@pytest.mark.parametrize("failure", ["checkout", "submodules", "body"])
+def test_worktree_failure_removes_checkout_and_registration(
+    repository: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+):
+    source = repository.installed_path
+    assert source is not None
+    registered = git_command(source, "worktree", "list", "--porcelain")
+    if failure == "checkout":
+        monkeypatch.setattr(GitRepo, "_checkout_commit", lambda *args: InstallStatusResult(False, "checkout failed"))
+    elif failure == "submodules":
+        monkeypatch.setattr(GitRepo, "ensure_submodules_state", lambda *args: (False, "submodules failed"))
+    destination = tmp_path / "trial"
+
+    with pytest.raises(RuntimeError, match=failure), repository.worktree("candidate", destination):
+        raise RuntimeError("body failed")
+
+    assert not destination.exists()
+    assert git_command(source, "worktree", "list", "--porcelain") == registered
+
+
+@pytest.mark.parametrize("ref", ["missing", "HEAD:candidate.txt"])
+def test_worktree_rejects_invalid_commit_before_creating_path(repository: GitRepo, tmp_path: Path, ref: str):
+    destination = tmp_path / "trial"
+    with pytest.raises(subprocess.CalledProcessError), repository.worktree(ref, destination):
+        pytest.fail("Invalid commit was accepted")
+    assert not destination.exists()
+
+
+def test_worktree_preserves_existing_destination(repository: GitRepo, tmp_path: Path):
+    destination = tmp_path / "existing"
+    destination.mkdir()
+    marker = destination / "keep.txt"
+    marker.write_text("existing files")
+    with pytest.raises(FileExistsError), repository.worktree("candidate", destination):
+        pytest.fail("Existing destination was accepted")
+    assert marker.read_text() == "existing files"
+
+
+def test_worktree_requires_installed_repository(git_unmocked: GitRepo, tmp_path: Path):
+    destination = tmp_path / "trial"
+    with pytest.raises(ValueError, match="must be installed"), git_unmocked.worktree("HEAD", destination):
+        pytest.fail("Uninstalled repository was accepted")
+    assert not destination.exists()

@@ -17,6 +17,8 @@
 import logging
 import shutil
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -59,6 +61,58 @@ class GitRepo(Installable, BaseModel):
     @property
     def container_mount(self) -> str:
         return self.mount_as or f"/git/{self.repo_name}"
+
+    def resolve_commit(self, ref: str) -> str:
+        """Resolve a local reference to a commit ID without changing the installed checkout."""
+        if self.installed_path is None:
+            raise ValueError("Repository must be installed before resolving commits")
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"],
+            cwd=self.installed_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout.strip()
+
+    @contextmanager
+    def worktree(self, ref: str, path: Path) -> Iterator["GitRepo"]:
+        """Yield a detached checkout at a new path and remove it on context exit."""
+        commit = self.resolve_commit(ref)
+        repo_path = self.installed_path
+        path = path.absolute()
+        path.mkdir(parents=True, exist_ok=False)
+        added = False
+        try:
+            subprocess.run(
+                ["git", "worktree", "add", "--detach", "--no-checkout", "--", str(path), commit],
+                cwd=repo_path,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            added = True
+            result = self._checkout_commit(commit, path)
+            if not result.success:
+                raise RuntimeError(result.message)
+            success, message = self.ensure_submodules_state(path)
+            if not success:
+                raise RuntimeError(f"Failed to prepare worktree: {message}")
+            yield self.model_copy(
+                deep=True,
+                update={"commit": commit, "installed_path": path, "mount_as": self.container_mount},
+            )
+        finally:
+            if added:
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", "--force", "--", str(path)],
+                    cwd=repo_path,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+            elif path.exists():
+                shutil.rmtree(path)
 
     def check_submodules_state(self, repo_path: Path) -> tuple[bool, str]:
         """Check if submodules state in the cloned repo matches self.init_submodules."""

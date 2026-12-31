@@ -95,15 +95,23 @@ The preparation hook receives its assigned step and output directory. Preserve t
 iteration; it may yield the same run or a configured copy. Keep preparation and cleanup together:
 
 ```python
+from copy import deepcopy
+from contextlib import contextmanager
+
+
 @contextmanager
 def prepare_trial(self, tr):
-    with self.evaluation_worktree() as source:
-        yield self.configure_source(tr, source)
+    with self.git_repos[0].worktree(self.source_commit, tr.output_path / "source") as source:
+        prepared = deepcopy(tr)
+        prepared.test.git_repos[0] = source
+        yield prepared
 ```
 
-Git, workspace, and file-policy semantics belong to the extension. For example, CloudAIx can
-prepare a private evaluation worktree at the submitted commit and remove it on context exit.
-The original installed repository remains unchanged.
+Here `source_commit` is a workload field populated during validation with
+`git_repos[0].resolve_commit(submitted_ref)`. Core owns commit resolution, detached worktree creation,
+and removal. The extension owns the submission format and allowed/frozen-file policy.
+The original installed repository remains unchanged; execution uses the yielded repository's path
+and preserves its container mount location.
 
 Raise `cloudai.core.ProposalRejected` for expected invalid proposals. The agent receives rejected
 feedback, including `error_message`, under the existing rejection budget. Unexpected validation or
