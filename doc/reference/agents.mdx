@@ -130,8 +130,9 @@ Cleanup errors propagate; context managers own any recovery needed after a faile
 The complete action is retained in trajectory, feedback, and best-configuration output, including
 nested JSON values and actions with no finite search dimensions. Use consistent action and observation
 schemas within a run. Successful-only workloads record status and error messages as trajectory metadata;
-ordinary parameter workloads preserve the existing metadata schema. Single-sbatch mode supports its
-existing finite grid execution and rejects custom trial hooks, which require normal job tracking.
+ordinary parameter workloads preserve the existing metadata schema. Single-sbatch mode supports
+benchmarks and existing finite grid execution. Agent loops with custom trial hooks require normal
+job tracking and are rejected by single-sbatch mode; benchmarks do not enter these hooks.
 
 <Anchor id="retry-constraint-rejected-proposals" />
 

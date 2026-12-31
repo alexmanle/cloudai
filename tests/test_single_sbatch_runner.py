@@ -18,6 +18,7 @@ import copy
 import datetime
 import logging
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Generator, Optional, cast
 from unittest.mock import Mock, patch
@@ -387,9 +388,14 @@ def test_unroll_explicit_agent_without_sweep(nccl_tr: TestRun, slurm_system: Slu
 
 
 @pytest.mark.parametrize("hook", ["validate_trial", "prepare_trial"])
-def test_reject_custom_trial_hooks(nccl_tr: TestRun, slurm_system: SlurmSystem, hook: str) -> None:
+@pytest.mark.parametrize("agent", [None, "grid_search"])
+def test_custom_trial_hooks_in_single_sbatch(
+    nccl_tr: TestRun, slurm_system: SlurmSystem, hook: str, agent: str | None
+) -> None:
+    nccl_tr.test.agent = agent
     tc = TestScenario(name="tc", test_runs=[nccl_tr])
-    with patch.object(MyNCCL, hook), pytest.raises(ValueError, match="custom trial hooks"):
+    expected = pytest.raises(ValueError, match="custom trial hooks") if agent else nullcontext()
+    with patch.object(MyNCCL, hook), expected:
         SingleSbatchRunner(mode="run", system=slurm_system, test_scenario=tc, output_path=slurm_system.output_path)
 
 
