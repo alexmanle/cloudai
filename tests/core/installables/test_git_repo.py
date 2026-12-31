@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gc
 import subprocess
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -708,3 +709,14 @@ def test_worktree_requires_installed_repository(git_unmocked: GitRepo, tmp_path:
     with pytest.raises(ValueError, match="must be installed"), git_unmocked.worktree("HEAD", destination):
         pytest.fail("Uninstalled repository was accepted")
     assert not destination.exists()
+
+
+def test_abandoned_worktree_is_preserved_for_execution_recovery(repository: GitRepo, tmp_path: Path):
+    destination = tmp_path / "abandoned"
+    context = repository.worktree("candidate", destination)
+    context.__enter__()
+    del context
+    gc.collect()
+    assert destination.is_dir()
+    assert repository.installed_path is not None
+    git_command(repository.installed_path, "worktree", "remove", "--force", str(destination))

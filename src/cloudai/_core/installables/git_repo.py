@@ -83,6 +83,7 @@ class GitRepo(Installable, BaseModel):
         path = path.absolute()
         path.mkdir(parents=True, exist_ok=False)
         added = False
+        abandoned = False
         try:
             subprocess.run(
                 ["git", "worktree", "add", "--detach", "--no-checkout", "--", str(path), commit],
@@ -102,8 +103,14 @@ class GitRepo(Installable, BaseModel):
                 deep=True,
                 update={"commit": commit, "installed_path": path, "mount_as": self.container_mount},
             )
+        except GeneratorExit:
+            # Losing the owner does not prove an asynchronous execution stopped.
+            abandoned = True
+            raise
         finally:
-            if added:
+            if abandoned:
+                logging.warning("Preserving abandoned worktree at %s; confirm execution stopped before removal", path)
+            elif added:
                 subprocess.run(
                     ["git", "worktree", "remove", "--force", "--force", "--", str(path)],
                     cwd=repo_path,

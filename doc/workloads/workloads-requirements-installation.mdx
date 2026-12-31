@@ -27,6 +27,9 @@ Use the yielded object directly for execution. The context initializes submodule
 `init_submodules`; builds and package installation remain the workload's responsibility. Context exit
 removes the owned worktree, including trial-created files, and its Git registration. Failed checkout or
 submodule setup also cleans up the worktree. Git and cleanup errors propagate to the caller.
+An abandoned context preserves its checkout: garbage collection cannot confirm an asynchronous job
+has stopped. After confirming execution has stopped, remove an abandoned checkout explicitly with
+`git worktree remove --force <path>` from the installed repository.
 
 References resolve from the local repository; the helper does not fetch candidate commits. CloudAIx
 can create agent commits in another worktree sharing that repository, or explicitly import submissions.
