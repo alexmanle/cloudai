@@ -18,7 +18,7 @@ import datetime
 import logging
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Dict, List
 
@@ -72,6 +72,7 @@ class BaseRunner(ABC):
         self.scenario_root = output_path
         self.monitor_interval = system.monitor_interval
         self.jobs: List[BaseJob] = []
+        self._trial_cleanups: dict[int, Callable[[], None]] = {}
         self.testrun_to_job_map: Dict[TestRun, BaseJob] = {}
         self._submitted_test_names: set[str] = set()
         logging.debug(f"{self.__class__.__name__} initialized")
@@ -259,7 +260,26 @@ class BaseRunner(ABC):
             if experiment_output_changed:
                 self.experiment_output.write()
 
+    def register_trial_cleanup(self, tr: TestRun, cleanup: Callable[[], None]) -> None:
+        """Retain resources until this run's execution is confirmed stopped."""
+        if id(tr) in self._trial_cleanups:
+            raise ValueError("Trial resources are already registered")
+        self._trial_cleanups[id(tr)] = cleanup
+
+    def cleanup_trial(self, tr: TestRun) -> None:
+        cleanup = self._trial_cleanups.get(id(tr))
+        if cleanup is not None:
+            cleanup()
+            del self._trial_cleanups[id(tr)]
+
     def _complete_job(self, job: BaseJob) -> JobStatusResult:
+        try:
+            return self._finish_job(job)
+        finally:
+            # poll_jobs calls this only after the system confirms completion.
+            self.cleanup_trial(job.test_run)
+
+    def _finish_job(self, job: BaseJob) -> JobStatusResult:
         self.on_job_completion(job)
         result = JobStatusResult(is_successful=True)
         if self.mode != "dry-run":

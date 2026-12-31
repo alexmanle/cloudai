@@ -298,3 +298,12 @@ value = 120.0
 
 The precedence is test case, then scenario, then system. NCCL and NIXL comparison v2 reports include measured, SOL,
 and percentage-of-SOL columns and draw a shared SOL curve when every compared run resolves the same targets.
+
+### Agent actions in search output
+
+An explicitly configured agent also produces search output for scalar workloads. `dse.space`
+continues to describe finite parameter dimensions. `dse.best_config` contains the complete evaluated
+action and may contain nested JSON values from a custom workload action, even when `space` is empty.
+Existing flat parameter configurations keep their shape. Resourceful action extensions can opt into successful-only cache reuse, which adds trial status
+and error messages to trajectory metadata. Ordinary parameter plans retain their existing metadata
+schema. Action and observation schemas remain consistent within a trajectory.

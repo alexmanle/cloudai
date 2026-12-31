@@ -23,7 +23,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from cloudai import core
-from cloudai.core import METRIC_ERROR, BaseRunner, JobSubmissionError, Registry, TestRun
+from cloudai.core import (
+    METRIC_ERROR,
+    BaseRunner,
+    JobIdRetrievalError,
+    JobSubmissionError,
+    ProposalRejected,
+    Registry,
+    TestRun,
+    TrialPlan,
+)
 from cloudai.util.lazy_imports import lazy
 
 from .base_agent import BaseAgentConfig, RewardOverrides
@@ -59,12 +68,13 @@ class CloudAIGymEnv(BaseGym):
         self.max_parallelism = max_parallelism
         self._progress = test_run.step
         self._consecutive_rejections = 0
+        self._success_only_trials: set[int] = set()
         self.reward_function = Registry().get_reward_function(test_run.test.agent_reward_function)
         self.params: EnvParams | None = EnvParams.from_test(test_run.test)
         self.trajectory = Trajectory(iteration_dir=self.iteration_dir)
         super().__init__()
 
-    def _ranked_dse_candidates(self) -> list[tuple[int, dict[str, str | int | float]]]:
+    def _ranked_dse_candidates(self) -> list[tuple[int, dict[str, Any]]]:
         tr = self.original_test_run
         candidates = [
             row
@@ -76,8 +86,9 @@ class CloudAIGymEnv(BaseGym):
                 for metric in tr.test.agent_metrics
             )
         ]
+        actions = {record.step: record["action"] for record in self.trajectory.records()}
         return [
-            (int(row["step"]), {key: row[f"action.{key}"] for key in tr.param_space})
+            (int(row["step"]), actions[int(row["step"])])
             for row in sorted(candidates, key=lambda row: (-row["reward"], row["step"]))
         ]
 
@@ -164,6 +175,8 @@ class CloudAIGymEnv(BaseGym):
         except BaseException:
             self.runner.shutdown()
             raise
+        finally:
+            self._success_only_trials.clear()
         unfinished = sum(trial.status == "pending" for trial in trials)
         if self.runner.shutting_down and unfinished:
             logging.info("DSE is cancelled; %s unfinished proposal(s) are not recorded.", unfinished)
@@ -185,57 +198,105 @@ class CloudAIGymEnv(BaseGym):
                 break
 
             trial_index, action = proposal
-            action = copy.deepcopy(action)  # the agent may reuse its dict for the next proposal
-            step = self.upcoming_trial
-            env_params = self.params.sample(step) if self.params else {}
-            test_run = self.test_run.apply_params_set(action, env_params=env_params)
-            test_run.step = step
-            trial = Trial(trial_index, action, env_params=env_params, step=step)
-            trials.append(trial)
-            logging.info("Proposal %s for step %s: %s", trial_index, step, action)
-
-            cached = self.get_cached_trajectory_result(action, env_params)
-            owner = next(
-                (
-                    number
-                    for number, running in executing.items()
-                    if Trajectory.values_match(running.action, action)
-                    and Trajectory.values_match(running.env_params, env_params)
-                ),
-                None,
+            trial = Trial(
+                trial_index,
+                copy.deepcopy(action),
+                env_params=self.params.sample(self.upcoming_trial) if self.params else {},
+                step=self.upcoming_trial,
             )
-            if cached is not None:
-                logging.info(
-                    "Retrieved cached result from trajectory with reward %s (from step %s). Skipping execution.",
-                    cached["reward"],
-                    cached["step"],
-                )
-                trial.status = "cached"
-                trial.observation = [cached[f"observation.{metric}"] for metric in test_run.test.agent_metrics]
-                trial.reward = float(cached["reward"])
-                trial.output_path = self.iteration_dir / str(cached["step"])
-                self._record(trial, test_run)
-            elif owner is not None:
-                logging.info("Step %s shares the result of step %s, which is still running.", step, owner)
-                followers.setdefault(owner, []).append(trial)
-            elif not test_run.test.constraint_check(test_run, self.runner.system):
-                logging.info("Constraint check failed for step %s", step)
-                trial.step = None
-                trial.status = "rejected"
-                trial.observation = [-1.0]
-                trial.reward = self.rewards.constraint_failure
-                self._record(trial)
-            else:
-                test_run.output_path = self.runner.get_job_output_path(test_run)
-                self._submit_trial(trial, test_run, executing)
+            trials.append(trial)
+            self._start_trial(trial, executing, followers)
 
             if trial.step is None:
                 self._consecutive_rejections += 1
                 if self._consecutive_rejections < self.max_consecutive_rejected_proposals:
                     continue
-                logging.info("Skipping DSE step %s after repeated constraint rejections", step)
+                logging.info("Skipping DSE step %s after repeated constraint rejections", self.upcoming_trial)
             self._progress += 1
             self._consecutive_rejections = 0
+
+    def _start_trial(self, trial: Trial, executing: dict[int, Trial], followers: dict[int, list[Trial]]) -> None:
+        source = copy.deepcopy(self.original_test_run)
+        plan: TrialPlan | None = None
+        try:
+            plan = source.test.plan_trial(source, trial.action, trial.env_params)
+            trial.action = copy.deepcopy(plan.action)
+            test_run = plan.test_run
+            test_run.step = self.upcoming_trial
+            if plan.cache_success_only:
+                self._success_only_trials.add(id(trial))
+                cached = self.trajectory.find_exact(
+                    action=trial.action, env_params=trial.env_params, status="completed"
+                )
+            else:
+                cached = self.get_cached_trajectory_result(trial.action, trial.env_params)
+            owner = next(
+                (
+                    number
+                    for number, running in executing.items()
+                    if Trajectory.values_match(running.action, trial.action)
+                    and Trajectory.values_match(running.env_params, trial.env_params)
+                ),
+                None,
+            )
+            logging.info("Proposal %s for step %s: %s", trial.trial_index, trial.step, trial.action)
+            if cached is not None:
+                logging.info("Retrieved cached result from trajectory with reward %s", cached["reward"])
+                trial.status = "cached"
+                trial.observation = [cached[f"observation.{metric}"] for metric in test_run.test.agent_metrics]
+                trial.reward = float(cached["reward"])
+                trial.error_message = cached.get("error_message", "")
+                trial.output_path = self.iteration_dir / str(cached["step"])
+                self._record(trial, test_run)
+            elif owner is not None:
+                followers.setdefault(owner, []).append(trial)
+            else:
+                # Once preparation starts, its resources belong to the runner until
+                # execution stops. A cache hit or in-flight follower never prepares.
+                prepared_plan, plan = plan, None
+                self._prepare_and_submit(trial, prepared_plan, executing)
+        except ProposalRejected as exc:
+            self._reject_trial(trial, str(exc))
+        finally:
+            if plan is not None:
+                plan.close()
+
+    def _reject_trial(self, trial: Trial, message: str) -> None:
+        trial.step = None
+        trial.status = "rejected"
+        trial.observation = [-1.0] * len(self.define_observation_space())
+        trial.reward = self.rewards.constraint_failure
+        trial.error_message = message
+
+    def _prepare_and_submit(self, trial: Trial, plan: TrialPlan, executing: dict[int, Trial]) -> None:
+        template = plan.test_run
+        registered = False
+        ambiguous_submission = False
+        test_run = template
+        try:
+            template.output_path = self.runner.get_job_output_path(template)
+            test_run = plan.prepare()
+            if test_run.name != template.name or test_run.current_iteration != template.current_iteration:
+                raise ValueError("Trial preparation must preserve the test name and iteration")
+            test_run.step = template.step
+            test_run.output_path = template.output_path
+            if not test_run.test.constraint_check(test_run, self.runner.system):
+                self._reject_trial(trial, "Workload constraints rejected the prepared trial")
+                return
+            self.runner.register_trial_cleanup(test_run, plan.close)
+            registered = True
+            self._submit_trial(trial, test_run, executing)
+        except JobIdRetrievalError:
+            # The scheduler may have accepted a job whose identity is unknown.
+            # Retain its resources rather than deleting files underneath execution.
+            ambiguous_submission = True
+            raise
+        finally:
+            if registered:
+                if not ambiguous_submission and not any(job.test_run is test_run for job in self.runner.jobs):
+                    self.runner.cleanup_trial(test_run)
+            else:
+                plan.close()
 
     def _submit_trial(self, trial: Trial, test_run: TestRun, executing: dict[int, Trial]) -> None:
         error = "the trial was not started"  # e.g. the runner is shutting down
@@ -279,7 +340,8 @@ class CloudAIGymEnv(BaseGym):
                 self._complete_trial(trial, test_run, job_status)
             else:
                 source = executing[test_run.step]
-                trial.status = "cached"
+                trial.status = source.status if id(trial) in self._success_only_trials else "cached"
+                trial.error_message = source.error_message
                 trial.observation = list(source.observation)
                 trial.reward = source.reward
                 trial.output_path = source.output_path
@@ -298,6 +360,7 @@ class CloudAIGymEnv(BaseGym):
                 "Step %s has missing or failed metrics %s in %s.", trial.step, failed_metrics, test_run.output_path
             )
         trial.status = "failed" if failed_metrics or not job_status.is_successful else "completed"
+        trial.error_message = job_status.error_message
         trial.output_path = test_run.output_path
 
     def _record(self, trial: Trial, test_run: TestRun | None = None) -> None:
@@ -322,6 +385,11 @@ class CloudAIGymEnv(BaseGym):
             reward=trial.reward,
             observation=observation,
             env_params=trial.env_params,
+            **(
+                {"status": trial.status, "error_message": trial.error_message}
+                if id(trial) in self._success_only_trials
+                else {}
+            ),
         )
         logging.info(
             "Step %s: Observation: %s, Reward: %.4f",
@@ -404,4 +472,4 @@ class CloudAIGymEnv(BaseGym):
 
     def get_cached_trajectory_result(self, action: Any, env_params: dict[str, Any]) -> "pd.Series | None":
         """Return the first trajectory row matching the action and environment parameters."""
-        return self.trajectory.find(action=action, env_params=env_params)
+        return self.trajectory.find_exact(action=action, env_params=env_params)

@@ -59,7 +59,7 @@ class DSE(pydantic.BaseModel):
     """Search space and recommendation for one test case."""
 
     space: dict[str, list[str | int | pydantic.FiniteFloat]]
-    best_config: dict[str, str | int | pydantic.FiniteFloat] | None = None
+    best_config: dict[str, pydantic.JsonValue] | None = None
     best_step: int | None = None
 
 

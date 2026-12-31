@@ -25,7 +25,7 @@ import cloudai.models.output
 import cloudai.output
 from cloudai.configurator import CloudAIGymEnv
 from cloudai.configurator.env_params import EnvParams
-from cloudai.core import BaseJob, JobStatusResult, Registry, System, TestRun, TestScenario
+from cloudai.core import BaseJob, JobStatusResult, Registry, System, TestDefinition, TestRun, TestScenario
 from cloudai.util import format_time_limit, parse_time_limit
 
 from .slurm_command_gen_strategy import SlurmCommandGenStrategy
@@ -42,6 +42,8 @@ class SingleSbatchRunner(SlurmRunner):
         self.system = cast(SlurmSystem, system)
         self.job_name = "cloudai-single-sbatch"
         for tr in test_scenario.test_runs:
+            if type(tr.test).plan_trial is not TestDefinition.plan_trial:
+                raise ValueError("Single-sbatch execution does not support custom trial plans")
             if not tr.is_dse_job:
                 continue
             if tr.test.effective_agent != "grid_search":

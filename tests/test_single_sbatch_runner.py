@@ -386,6 +386,12 @@ def test_unroll_explicit_agent_without_sweep(nccl_tr: TestRun, slurm_system: Slu
     assert runs[0].step == 1
 
 
+def test_reject_custom_trial_plan(nccl_tr: TestRun, slurm_system: SlurmSystem) -> None:
+    tc = TestScenario(name="tc", test_runs=[nccl_tr])
+    with patch.object(MyNCCL, "plan_trial"), pytest.raises(ValueError, match="custom trial plans"):
+        SingleSbatchRunner(mode="run", system=slurm_system, test_scenario=tc, output_path=slurm_system.output_path)
+
+
 def test_unroll_dse_constraint_check(nccl_tr: TestRun, slurm_system: SlurmSystem) -> None:
     nccl_tr.test.extra_env_vars["CONSTRAINT"] = "1"
     tc = TestScenario(name="tc", test_runs=[nccl_tr])

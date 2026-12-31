@@ -75,6 +75,51 @@ selection through model copies and saved TOML; a missing agent does not become a
 when a test definition is serialized. Previously, selecting an agent alone did not start the loop.
 An explicit scalar agent now also uses the normal search step-directory layout in reports.
 
+## Custom action preparation
+
+The default `TestDefinition.plan_trial(tr, action, env_params)` validates parameters by applying them
+to a copy of the test run. Workloads accepting custom actions override this method and return a
+`cloudai.core.TrialPlan` containing the validated canonical `action` and the trial's `test_run`.
+The agent's own validation is useful, but the workload must independently validate the proposal.
+
+A plan may subclass these methods:
+
+- `prepare() -> TestRun`: materialize execution resources and return the concrete run. Its step and
+  output directory are assigned before this call. Preserve the test name and iteration.
+- `close() -> None`: release only resources owned by this plan. It must be idempotent, safe before
+  preparation, and able to clean up a partially failed `prepare()`.
+
+`plan_trial()` must not allocate execution resources or submit work. It can validate a commit ID,
+check a configured file policy, and describe a future checkout. The loop checks the complete action
+and sampled environment for cached or in-flight results before calling `prepare()`. Resourceful
+plans can set `cache_success_only=True` to reuse only completed successful evaluations; ordinary
+parameter plans retain existing cache behavior. A failed in-flight result is returned as failed to
+followers requesting successful-only reuse.
+
+Raise `cloudai.core.ProposalRejected` for expected invalid proposals. The agent receives rejected
+feedback, including `error_message`, under the existing rejection budget. Unexpected validation or
+preparation errors abort the loop after cleanup rather than becoming invented measurements.
+
+A custom action can combine parameters with a locally created source revision. The workload's plan
+validates all components and materializes a private evaluation worktree at the submitted commit;
+it does not reset a shared installed repository. Git, workspace, and file-policy semantics belong
+to that extension, not the generic loop. Custom action components must be preserved in the plan's
+canonical action so that distinct revisions or parameter values cannot share a cache key.
+
+CloudAI retains prepared resources through asynchronous job execution and closes them after the
+backend confirms completion, including cancellation. A failed submission that returns no tracked job
+releases its resources. If a submitted job's ID cannot be recovered, resources are retained because
+execution may already have started; confirm that execution has stopped before manually releasing
+them. A monitoring error similarly leaves running-job resources attached to the runner until those
+jobs can be reaped. This does not add automatic retries of mutating operations.
+
+The complete evaluated action is retained in trajectory/feedback and best-configuration output,
+including nested JSON values and actions with no finite search dimensions. As with existing
+trajectories, use a consistent action and observation schema within a run; a combined action should
+identify its parameters and source revisions on every proposal. Successful-only plans record status
+and error messages as trajectory metadata; ordinary plans preserve the existing metadata schema. Single-sbatch mode supports its existing finite grid
+execution and rejects custom trial plans, whose resource lifetime needs normal job tracking.
+
 <Anchor id="retry-constraint-rejected-proposals" />
 
 <Anchor id="constraint-rejected-proposals" />

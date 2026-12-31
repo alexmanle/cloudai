@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 from abc import ABC
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Union
@@ -22,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from typing_extensions import Self
 
 import cloudai.metrics
-from cloudai.core import GitRepo, Installable, JobStatusResult, PythonExecutable, Registry, System, TestRun
+from cloudai.core import GitRepo, Installable, JobStatusResult, PythonExecutable, Registry, System, TestRun, TrialPlan
 
 from ..configurator.env_params import EnvParamSpec
 
@@ -154,6 +155,10 @@ class TestDefinition(BaseModel, ABC):
 
     def constraint_check(self, tr: TestRun, system: Optional[System]) -> bool:
         return True
+
+    def plan_trial(self, tr: TestRun, action: dict[str, Any], env_params: dict[str, Any]) -> TrialPlan:
+        """Validate an action before cache lookup; defer resource creation to the plan."""
+        return TrialPlan(copy.deepcopy(action), tr.apply_params_set(action, env_params=env_params))
 
     @property
     def effective_agent(self) -> str:

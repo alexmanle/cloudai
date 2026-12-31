@@ -18,6 +18,7 @@ import datetime
 import logging
 import pathlib
 import tempfile
+from typing import Any
 
 import cloudai.metrics
 import cloudai.models.output
@@ -92,7 +93,7 @@ class ExperimentOutput:
         self,
         test_id: str,
         space: dict[str, list[str | int | float]],
-        candidates: list[tuple[int, dict[str, str | int | float]]],
+        candidates: list[tuple[int, dict[str, Any]]],
     ) -> None:
         """Store the first ranked candidate with a successful run and its metrics."""
         test = next((test for test in self.experiment.tests if test.id == test_id), None)
