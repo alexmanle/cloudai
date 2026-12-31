@@ -152,7 +152,7 @@ def handle_dse_job(runner: Runner) -> int:
             if runner.runner.shutting_down:
                 break
             test_run = copy.deepcopy(tr)
-            agent_type = test_run.test.agent
+            agent_type = test_run.test.effective_agent
             if not registry.has_agent(agent_type):
                 logging.error(
                     f"No agent available for type: {agent_type}. Please make sure {agent_type} "

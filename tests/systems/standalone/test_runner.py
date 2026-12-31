@@ -212,6 +212,7 @@ def test_cli_reports_ordinary_scenario_failure_policy(
 ) -> None:
     test_run = probe_test_run([1], failing_x=[1], duration=30 if cancel else 0.05)
     test_run.test.cmd_args.x = 1
+    test_run.test.agent = None
     runner = dse_runner(standalone, StandaloneRunner, test_run)
     runner.runner.test_scenario.job_status_check = job_status_check
     monkeypatch.setattr(

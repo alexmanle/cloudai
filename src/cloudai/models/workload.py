@@ -118,7 +118,7 @@ class TestDefinition(BaseModel, ABC):
     predictor: Optional[PredictorConfig] = None
     training_report: Optional[TrainingReportConfig] = None
 
-    agent: str = "grid_search"
+    agent: str | None = None
     agent_steps: int = 1
     agent_metrics: list[str] = Field(default=["default"])
     agent_reward_function: str = "inverse"
@@ -155,6 +155,10 @@ class TestDefinition(BaseModel, ABC):
     def constraint_check(self, tr: TestRun, system: Optional[System]) -> bool:
         return True
 
+    @property
+    def effective_agent(self) -> str:
+        return self.agent if self.agent is not None else "grid_search"
+
     def is_env_sampled(self, cmd_args_path: str) -> bool:
         """Whether a cmd_args field is env-sampled (env draws it per trial, not the agent)."""
         return cmd_args_path in self.env_params
@@ -166,6 +170,9 @@ class TestDefinition(BaseModel, ABC):
 
     @property
     def is_dse_job(self) -> bool:
+        if self.agent is not None:
+            return True
+
         def check_dict(d: dict, parent_key: str = "", skip_env_params: bool = False) -> bool:
             if isinstance(d, dict):
                 for key, value in d.items():
@@ -214,9 +221,9 @@ class TestDefinition(BaseModel, ABC):
 
     @field_validator("agent", mode="after")
     @staticmethod
-    def validate_agent(agent: str) -> str:
+    def validate_agent(agent: str | None) -> str | None:
         registry = Registry()
-        if not registry.has_agent(agent):
+        if agent is not None and not registry.has_agent(agent):
             raise ValueError(
                 f"Agent {agent} is not registered. Available agents are: {', '.join(registry.agent_names())}"
             )
@@ -225,7 +232,7 @@ class TestDefinition(BaseModel, ABC):
     @model_validator(mode="after")
     def validate_agent_config(self) -> Self:
         if self.agent_config is not None:
-            agent_class = Registry().get_agent(self.agent)
+            agent_class = Registry().get_agent(self.effective_agent)
             agent_config_class = agent_class.get_config_class()
             agent_config_class.model_validate(self.agent_config)
         return self

@@ -49,6 +49,32 @@ action, typically seeded by `random_seed`.
 
 Custom agents may extend the `BaseAgentConfig` and offer more parameters to configure.
 
+## Selecting the agent loop
+
+A test with scalar workload settings and no `agent` runs as a benchmark. Parameter lists select
+`grid_search` when `agent` is omitted. Setting `agent` explicitly selects the agent loop even when
+there are no parameter lists. The agent can propose parameters, custom actions, or both, according
+to the receiving workload's preparation contract.
+
+```toml
+[[Tests]]
+id = "research"
+test_name = "my_workload"
+agent = "my_registered_agent"
+agent_steps = 5
+```
+
+`BaseAgent.run()` uses the existing proposal/evaluation/feedback cycle. Custom agents choose their
+step budget and can stop by returning `None` from `select_action()`. Grid search still exhausts its
+combinations; an explicitly selected grid search with no dimensions evaluates one empty action.
+Scenario dependency and backend parallelism restrictions still apply.
+
+For extension authors, `TestDefinition.agent` now represents the configured choice and defaults to
+`None`. Use `effective_agent` to resolve the default `"grid_search"`. This preserves benchmark-vs-loop
+selection through model copies and saved TOML; a missing agent does not become an explicit choice
+when a test definition is serialized. Previously, selecting an agent alone did not start the loop.
+An explicit scalar agent now also uses the normal search step-directory layout in reports.
+
 <Anchor id="retry-constraint-rejected-proposals" />
 
 <Anchor id="constraint-rejected-proposals" />

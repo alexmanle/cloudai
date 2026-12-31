@@ -161,7 +161,8 @@ class TestRun:
             return False
 
         registry = Registry()
-        agent = registry.get_agent(self.test.agent) if registry.has_agent(self.test.agent) else None
+        name = self.test.effective_agent
+        agent = registry.get_agent(name) if registry.has_agent(name) else None
         return self.is_dse_job and (agent is None or agent.supports_variable_environment)
 
     @property
@@ -197,9 +198,6 @@ class TestRun:
             return []
 
         param_space: dict[str, Any] = self.param_space
-        if not param_space:
-            return []
-
         parameter_values: list[Any] = []
         for _, values in param_space.items():
             parameter_values.append(values)

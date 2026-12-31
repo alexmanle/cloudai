@@ -717,7 +717,7 @@ def test_validate_domain_randomization_active_rejects_grid_search(dse_tr: TestRu
     """A DSE job on grid_search exhaustively searches the space, so env_params are noise -> reject."""
     dse_tr.test.env_params = {"ball_speed": EnvParamSpec()}
     assert dse_tr.is_dse_job is True  # it IS a DSE job...
-    assert dse_tr.test.agent == "grid_search"  # ...but grid_search does not sample env_params
+    assert dse_tr.test.effective_agent == "grid_search"  # ...but grid_search does not sample env_params
     with pytest.raises(TestScenarioParsingError, match="no agent will sample them"):
         validate_domain_randomization_active(TestScenario(name="s", test_runs=[dse_tr]))
 

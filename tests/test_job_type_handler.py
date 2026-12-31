@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import pytest
+import toml
 
 from cloudai.core import TestRun
 from cloudai.systems.slurm.slurm_system import SlurmSystem
@@ -50,3 +51,15 @@ def test_is_dse_job_dse_env_vars(tr: TestRun):
 def test_is_dse_job_num_nodes(tr: TestRun):
     tr.num_nodes = [1, 2]
     assert tr.is_dse_job is True
+
+
+@pytest.mark.parametrize("agent", [None, "grid_search"])
+def test_explicit_agent_selection_survives_serialization(tr: TestRun, agent: str | None):
+    tr.test.agent = agent
+    restored = type(tr.test).model_validate(toml.loads(toml.dumps(tr.test.model_dump())))
+
+    assert restored.agent == agent
+    assert restored.effective_agent == "grid_search"
+    assert restored.is_dse_job == (agent is not None)
+    assert restored.model_copy(deep=True).is_dse_job == restored.is_dse_job
+    assert tr.param_space == {}

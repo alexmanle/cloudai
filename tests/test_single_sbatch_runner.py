@@ -375,6 +375,17 @@ def test_unroll_dse(nccl_tr: TestRun, slurm_system: SlurmSystem) -> None:
     assert dse_runs[1].test.extra_env_vars["NCCL_VAR"] == "v2"
 
 
+def test_unroll_explicit_agent_without_sweep(nccl_tr: TestRun, slurm_system: SlurmSystem) -> None:
+    nccl_tr.test.agent = "grid_search"
+    tc = TestScenario(name="tc", test_runs=[nccl_tr])
+    runner = SingleSbatchRunner(mode="run", system=slurm_system, test_scenario=tc, output_path=slurm_system.output_path)
+
+    assert nccl_tr.all_combinations == [{}]
+    runs = list(runner.unroll_dse(nccl_tr))
+    assert len(runs) == 1
+    assert runs[0].step == 1
+
+
 def test_unroll_dse_constraint_check(nccl_tr: TestRun, slurm_system: SlurmSystem) -> None:
     nccl_tr.test.extra_env_vars["CONSTRAINT"] = "1"
     tc = TestScenario(name="tc", test_runs=[nccl_tr])

@@ -44,7 +44,7 @@ class SingleSbatchRunner(SlurmRunner):
         for tr in test_scenario.test_runs:
             if not tr.is_dse_job:
                 continue
-            if tr.test.agent != "grid_search":
+            if tr.test.effective_agent != "grid_search":
                 raise ValueError("Single-sbatch DSE supports only grid_search")
             if "max_consecutive_rejected_proposals" in (tr.test.agent_config or {}):
                 raise ValueError("max_consecutive_rejected_proposals is unsupported for single-sbatch DSE")
@@ -240,7 +240,7 @@ class SingleSbatchRunner(SlurmRunner):
             if not tr.is_dse_job:
                 continue
 
-            agent_class = registry.get_agent(tr.test.agent)
+            agent_class = registry.get_agent(tr.test.effective_agent)
             agent_config_data = tr.test.agent_config or {}
             agent_config = agent_class.get_config_class()(**agent_config_data)
             gym = CloudAIGymEnv(
