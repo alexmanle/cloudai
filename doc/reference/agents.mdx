@@ -77,48 +77,53 @@ An explicit scalar agent now also uses the normal search step-directory layout i
 
 ## Custom action preparation
 
-The default `TestDefinition.plan_trial(tr, action, env_params)` validates parameters by applying them
-to a copy of the test run. Workloads accepting custom actions override this method and return a
-`cloudai.core.TrialPlan` containing the validated canonical `action` and the trial's `test_run`.
-The agent's own validation is useful, but the workload must independently validate the proposal.
+Workloads accepting custom actions override two `TestDefinition` hooks:
 
-A plan may subclass these methods:
+- `validate_trial(tr, action, env_params) -> tuple[dict, TestRun]`: validate the proposal and return
+  its canonical action and configured test run. The default applies parameter changes to a copy.
+- `prepare_trial(tr)`: return a context manager yielding the concrete execution run. The default
+  simply yields the configured run. Overrides create resources before yielding and release them
+  in a `finally` block, including when preparation fails partway through.
 
-- `prepare() -> TestRun`: materialize execution resources and return the concrete run. Its step and
-  output directory are assigned before this call. Preserve the test name and iteration.
-- `close() -> None`: release only resources owned by this plan. It must be idempotent, safe before
-  preparation, and able to clean up a partially failed `prepare()`.
+Validation must not allocate execution resources or submit work. It can validate a commit ID and
+check a configured file policy. Include every parameter and revision affecting execution in the
+canonical action, and carry any preparation inputs in the returned run's workload definition.
+CloudAI checks the complete action and sampled environment for cached or in-flight results before
+entering the preparation context. Cached and in-flight duplicate proposals never enter it.
 
-`plan_trial()` must not allocate execution resources or submit work. It can validate a commit ID,
-check a configured file policy, and describe a future checkout. The loop checks the complete action
-and sampled environment for cached or in-flight results before calling `prepare()`. Resourceful
-plans can set `cache_success_only=True` to reuse only completed successful evaluations; ordinary
-parameter plans retain existing cache behavior. A failed in-flight result is returned as failed to
-followers requesting successful-only reuse.
+The preparation hook receives its assigned step and output directory. Preserve the test name and
+iteration; it may yield the same run or a configured copy. Keep preparation and cleanup together:
+
+```python
+@contextmanager
+def prepare_trial(self, tr):
+    with self.evaluation_worktree() as source:
+        yield self.configure_source(tr, source)
+```
+
+Git, workspace, and file-policy semantics belong to the extension. For example, CloudAIx can
+prepare a private evaluation worktree at the submitted commit and remove it on context exit.
+The original installed repository remains unchanged.
 
 Raise `cloudai.core.ProposalRejected` for expected invalid proposals. The agent receives rejected
 feedback, including `error_message`, under the existing rejection budget. Unexpected validation or
-preparation errors abort the loop after cleanup rather than becoming invented measurements.
+preparation errors propagate. The context manager owns cleanup of partially created resources.
 
-A custom action can combine parameters with a locally created source revision. The workload's plan
-validates all components and materializes a private evaluation worktree at the submitted commit;
-it does not reset a shared installed repository. Git, workspace, and file-policy semantics belong
-to that extension, not the generic loop. Custom action components must be preserved in the plan's
-canonical action so that distinct revisions or parameter values cannot share a cache key.
+A workload may override the class attribute `cache_success_only = True` to reuse only completed
+successful evaluations. The default preserves existing parameter-cache behavior. A failed in-flight
+result is returned as failed to followers requesting successful-only reuse.
 
-CloudAI retains prepared resources through asynchronous job execution and closes them after the
-backend confirms completion, including cancellation. A failed submission that returns no tracked job
-releases its resources. If a submitted job's ID cannot be recovered, resources are retained because
-execution may already have started; confirm that execution has stopped before manually releasing
-them. A monitoring error similarly leaves running-job resources attached to the runner until those
-jobs can be reaped. This does not add automatic retries of mutating operations.
+CloudAI retains the preparation context through asynchronous execution and exits it after the
+backend confirms completion, including cancellation. Failed submissions with no tracked job release
+their resources. Unknown job IDs and monitoring failures retain their contexts because execution may
+still be active; confirm that execution has stopped before manually releasing those resources.
+Cleanup errors propagate; context managers own any recovery needed after a failed cleanup.
 
-The complete evaluated action is retained in trajectory/feedback and best-configuration output,
-including nested JSON values and actions with no finite search dimensions. As with existing
-trajectories, use a consistent action and observation schema within a run; a combined action should
-identify its parameters and source revisions on every proposal. Successful-only plans record status
-and error messages as trajectory metadata; ordinary plans preserve the existing metadata schema. Single-sbatch mode supports its existing finite grid
-execution and rejects custom trial plans, whose resource lifetime needs normal job tracking.
+The complete action is retained in trajectory, feedback, and best-configuration output, including
+nested JSON values and actions with no finite search dimensions. Use consistent action and observation
+schemas within a run. Successful-only workloads record status and error messages as trajectory metadata;
+ordinary parameter workloads preserve the existing metadata schema. Single-sbatch mode supports its
+existing finite grid execution and rejects custom trial hooks, which require normal job tracking.
 
 <Anchor id="retry-constraint-rejected-proposals" />
 

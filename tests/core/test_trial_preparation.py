@@ -16,7 +16,8 @@
 
 import copy
 import shutil
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -32,7 +33,6 @@ from cloudai.core import (
     Registry,
     RewardOverrides,
     TestRun,
-    TrialPlan,
 )
 from cloudai.handlers import execute_experiment
 from cloudai.models.output import Run
@@ -47,41 +47,34 @@ from tests.configurator.probe import (
 )
 
 
-@dataclass
-class ResourcePlan(TrialPlan):
-    broken: bool = False
-    workspace: Path | None = None
-    prepared: bool = False
-    closed: bool = False
-
-    def prepare(self) -> TestRun:
-        self.workspace = self.test_run.output_path / "workspace"
-        self.workspace.mkdir()
-        self.prepared = True
-        if self.broken:
-            raise RuntimeError("partial preparation failed")
-        return self.test_run
-
-    def close(self) -> None:
-        if self.workspace is not None and self.workspace.exists():
-            shutil.rmtree(self.workspace)
-        self.closed = True
-
-
-class PlannedDefinition(ProbeTestDefinition):
-    plans: ClassVar[list[ResourcePlan]] = []
-    success_only: bool = True
+class PreparedDefinition(ProbeTestDefinition):
+    prepared: ClassVar[list[TestRun]] = []
+    cache_success_only: ClassVar[bool] = True
     preparation_fails: bool = False
+    cleanup_fails: bool = False
 
-    def plan_trial(self, tr: TestRun, action: dict[str, Any], env_params: dict[str, Any]) -> TrialPlan:
+    def validate_trial(
+        self, tr: TestRun, action: dict[str, Any], env_params: dict[str, Any]
+    ) -> tuple[dict[str, Any], TestRun]:
         if action.get("reject"):
             raise ProposalRejected("invalid revision")
         if action.get("unexpected"):
             raise ValueError("unexpected validation error")
-        prepared = tr.apply_params_set({"x": action["x"]}, env_params=env_params)
-        plan = ResourcePlan(copy.deepcopy(action), prepared, self.success_only, broken=self.preparation_fails)
-        self.plans.append(plan)
-        return plan
+        return copy.deepcopy(action), tr.apply_params_set({"x": action["x"]}, env_params=env_params)
+
+    @contextmanager
+    def prepare_trial(self, tr: TestRun) -> Iterator[TestRun]:
+        workspace = tr.output_path / "workspace"
+        try:
+            workspace.mkdir()
+            self.prepared.append(tr)
+            if self.preparation_fails:
+                raise RuntimeError("partial preparation failed")
+            yield tr
+        finally:
+            if self.cleanup_fails:
+                raise RuntimeError("cleanup failed")
+            shutil.rmtree(workspace)
 
 
 class ActionAgent(BaseAgent):
@@ -107,10 +100,10 @@ class ActionAgent(BaseAgent):
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CloudAIGymEnv:
     monkeypatch.setitem(Registry().agents_map, "probe_serial", SerialAgent)
-    monkeypatch.setattr(PlannedDefinition, "plans", [])
+    monkeypatch.setattr(PreparedDefinition, "prepared", [])
     system = scripted_system(tmp_path)
     tr = probe_test_run([1, 2, 3])
-    tr.test = PlannedDefinition(**tr.test.model_dump())
+    tr.test = PreparedDefinition(**tr.test.model_dump())
     runner = dse_runner(system, ScriptedRunner, tr)
     return CloudAIGymEnv(tr, runner.runner, rewards=RewardOverrides())
 
@@ -121,13 +114,13 @@ def system(env: CloudAIGymEnv) -> ScriptedSystem:
     return env.runner.system
 
 
-def test_parameter_plan_does_not_modify_its_input(base_tr: TestRun):
+def test_default_trial_hooks_do_not_modify_the_input(base_tr: TestRun):
     base_tr.test.cmd_args.x = [1, 2]
-    plan = base_tr.test.plan_trial(base_tr, {"x": 2}, {})
-    assert plan.prepare().test.cmd_args.x == 2
+    action, tr = base_tr.test.validate_trial(base_tr, {"x": 2}, {})
+    with tr.test.prepare_trial(tr) as prepared:
+        assert action == {"x": 2}
+        assert prepared.test.cmd_args.x == 2
     assert base_tr.test.cmd_args.x == [1, 2]
-    plan.close()
-    plan.close()
 
 
 def test_scalar_agent_preserves_actions_and_prepares_only_cache_misses(
@@ -154,23 +147,25 @@ def test_scalar_agent_preserves_actions_and_prepares_only_cache_misses(
     actions = [{"x": 2, "revision": {"source": revision}} for revision in ("a", "b", "b")]
     assert [record["action"] for record in records] == actions
     assert [record["status"] for record in records] == ["completed", "completed", "cached"]
-    assert [plan.prepared for plan in PlannedDefinition.plans] == [True, True, False]
-    assert all(plan.closed for plan in PlannedDefinition.plans)
+    assert len(PreparedDefinition.prepared) == 2
+    assert all(not (tr.output_path / "workspace").exists() for tr in PreparedDefinition.prepared)
     best = runner.runner.experiment_output.snapshot().tests[0].dse
     assert best is not None and best.best_config == actions[0]
 
 
 @pytest.mark.parametrize("success_only", [True, False])
-def test_failed_result_cache_policy_is_explicit(env: CloudAIGymEnv, success_only: bool):
+def test_failed_result_cache_policy_is_explicit(
+    env: CloudAIGymEnv, success_only: bool, monkeypatch: pytest.MonkeyPatch
+):
     definition = env.original_test_run.test
-    assert isinstance(definition, PlannedDefinition)
-    definition.success_only = success_only
+    assert isinstance(definition, PreparedDefinition)
+    monkeypatch.setattr(PreparedDefinition, "cache_success_only", success_only)
     definition.failing_with_metric_x = [1]
     trials = env.evaluate_batch([(1, {"x": 1}), (2, {"x": 1})])
 
     assert [trial.status for trial in trials] == ["failed", "failed" if success_only else "cached"]
-    assert [plan.prepared for plan in PlannedDefinition.plans] == [True, success_only]
-    assert all(plan.closed for plan in PlannedDefinition.plans)
+    assert len(PreparedDefinition.prepared) == (2 if success_only else 1)
+    assert all(not (tr.output_path / "workspace").exists() for tr in PreparedDefinition.prepared)
     assert trials[0].error_message
 
 
@@ -179,15 +174,15 @@ def test_inflight_followers_do_not_prepare(env: CloudAIGymEnv):
     trials = env.evaluate_batch([(1, {"x": 1}), (2, {"x": 1})])
 
     assert [trial.status for trial in trials] == ["completed", "completed"]
-    assert [plan.prepared for plan in PlannedDefinition.plans] == [True, False]
-    assert all(plan.closed for plan in PlannedDefinition.plans)
+    assert len(PreparedDefinition.prepared) == 1
+    assert not (PreparedDefinition.prepared[0].output_path / "workspace").exists()
 
 
 def test_expected_rejection_is_feedback_and_unexpected_error_propagates(env: CloudAIGymEnv, system: ScriptedSystem):
     trial = env.evaluate_batch([(1, {"reject": True})])[0]
     assert trial.status == "rejected"
     assert trial.error_message == "invalid revision"
-    assert not PlannedDefinition.plans
+    assert not PreparedDefinition.prepared
     assert not system.events
 
     with pytest.raises(ValueError, match="unexpected validation error"):
@@ -196,24 +191,22 @@ def test_expected_rejection_is_feedback_and_unexpected_error_propagates(env: Clo
 
 def test_partial_preparation_failure_releases_resources(env: CloudAIGymEnv, system: ScriptedSystem):
     definition = env.original_test_run.test
-    assert isinstance(definition, PlannedDefinition)
+    assert isinstance(definition, PreparedDefinition)
     definition.preparation_fails = True
     with pytest.raises(RuntimeError, match="partial preparation failed"):
         env.evaluate_batch([(1, {"x": 1})])
 
-    plan = PlannedDefinition.plans[0]
-    assert plan.closed
-    assert plan.workspace is not None and not plan.workspace.exists()
+    assert not (PreparedDefinition.prepared[0].output_path / "workspace").exists()
     assert not system.events
 
 
 def test_constraint_rejection_releases_prepared_resources(env: CloudAIGymEnv, system: ScriptedSystem):
     definition = env.original_test_run.test
-    assert isinstance(definition, PlannedDefinition)
+    assert isinstance(definition, PreparedDefinition)
     definition.rejected_x = [1]
     assert env.evaluate_batch([(1, {"x": 1})])[0].status == "rejected"
-    assert PlannedDefinition.plans[0].prepared
-    assert PlannedDefinition.plans[0].closed
+    assert len(PreparedDefinition.prepared) == 1
+    assert not (PreparedDefinition.prepared[0].output_path / "workspace").exists()
     assert not system.events
 
 
@@ -221,14 +214,13 @@ def test_resources_survive_until_completion_is_confirmed(env: CloudAIGymEnv, sys
     checks = []
 
     def check_workspace():
-        plan = PlannedDefinition.plans[0]
-        assert plan.workspace is not None and plan.workspace.is_dir()
+        assert (PreparedDefinition.prepared[0].output_path / "workspace").is_dir()
         checks.append(True)
 
     system.on_pass(check_workspace)
     env.evaluate_batch([(1, {"x": 1})])
     assert checks
-    assert PlannedDefinition.plans[0].closed
+    assert not (PreparedDefinition.prepared[0].output_path / "workspace").exists()
 
 
 def test_monitor_failure_retains_resources_until_cancelled_job_is_reaped(env: CloudAIGymEnv, system: ScriptedSystem):
@@ -238,14 +230,13 @@ def test_monitor_failure_retains_resources_until_cancelled_job_is_reaped(env: Cl
     system.on_pass(fail)
     with pytest.raises(RuntimeError, match="monitor unavailable"):
         env.evaluate_batch([(1, {"x": 1})])
-    plan = PlannedDefinition.plans[0]
-    assert not plan.closed
-    assert plan.workspace is not None and plan.workspace.exists()
+    tr = PreparedDefinition.prepared[0]
+    workspace = tr.output_path / "workspace"
+    assert workspace.is_dir()
 
     system.on_pass(lambda: None)
     list(env.runner.poll_jobs())
-    assert plan.closed
-    assert not plan.workspace.exists()
+    assert not workspace.exists()
 
 
 def test_ambiguous_submission_retains_prepared_files(env: CloudAIGymEnv, monkeypatch: pytest.MonkeyPatch):
@@ -255,36 +246,28 @@ def test_ambiguous_submission_retains_prepared_files(env: CloudAIGymEnv, monkeyp
     monkeypatch.setattr(env.runner, "_submit_test", fail)
     with pytest.raises(JobIdRetrievalError):
         env.evaluate_batch([(1, {"x": 1})])
-    plan = PlannedDefinition.plans[0]
-    assert not plan.closed
-    assert plan.workspace is not None and plan.workspace.exists()
+    tr = PreparedDefinition.prepared[0]
+    workspace = tr.output_path / "workspace"
+    assert workspace.is_dir()
     # This test has no real scheduler job; an operator can safely release it.
-    env.runner.cleanup_trial(plan.test_run)
-    assert plan.closed
+    env.runner.cleanup_trial(tr)
+    assert not workspace.exists()
 
 
 def test_submission_failure_releases_resources(env: CloudAIGymEnv):
     definition = env.original_test_run.test
-    assert isinstance(definition, PlannedDefinition)
+    assert isinstance(definition, PreparedDefinition)
     definition.broken_x = [1]
     assert env.evaluate_batch([(1, {"x": 1})])[0].status == "failed"
-    assert PlannedDefinition.plans[0].closed
+    assert not (PreparedDefinition.prepared[0].output_path / "workspace").exists()
 
 
-def test_cleanup_failure_is_visible_and_can_be_retried(env: CloudAIGymEnv, monkeypatch: pytest.MonkeyPatch):
-    close = ResourcePlan.close
-    failures = []
-
-    def fail_once(plan):
-        if not failures:
-            failures.append(True)
-            raise RuntimeError("cleanup failed")
-        close(plan)
-
-    monkeypatch.setattr(ResourcePlan, "close", fail_once)
+def test_cleanup_failure_is_visible(env: CloudAIGymEnv):
+    definition = env.original_test_run.test
+    assert isinstance(definition, PreparedDefinition)
+    definition.cleanup_fails = True
     with pytest.raises(RuntimeError, match="cleanup failed"):
         env.evaluate_batch([(1, {"x": 1})])
-    plan = PlannedDefinition.plans[0]
-    assert not plan.closed
-    env.runner.cleanup_trial(plan.test_run)
-    assert plan.closed
+    workspace = PreparedDefinition.prepared[0].output_path / "workspace"
+    assert workspace.is_dir()
+    shutil.rmtree(workspace)

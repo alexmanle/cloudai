@@ -386,9 +386,10 @@ def test_unroll_explicit_agent_without_sweep(nccl_tr: TestRun, slurm_system: Slu
     assert runs[0].step == 1
 
 
-def test_reject_custom_trial_plan(nccl_tr: TestRun, slurm_system: SlurmSystem) -> None:
+@pytest.mark.parametrize("hook", ["validate_trial", "prepare_trial"])
+def test_reject_custom_trial_hooks(nccl_tr: TestRun, slurm_system: SlurmSystem, hook: str) -> None:
     tc = TestScenario(name="tc", test_runs=[nccl_tr])
-    with patch.object(MyNCCL, "plan_trial"), pytest.raises(ValueError, match="custom trial plans"):
+    with patch.object(MyNCCL, hook), pytest.raises(ValueError, match="custom trial hooks"):
         SingleSbatchRunner(mode="run", system=slurm_system, test_scenario=tc, output_path=slurm_system.output_path)
 
 

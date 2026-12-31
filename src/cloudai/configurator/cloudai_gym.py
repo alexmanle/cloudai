@@ -19,6 +19,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
@@ -31,7 +32,6 @@ from cloudai.core import (
     ProposalRejected,
     Registry,
     TestRun,
-    TrialPlan,
 )
 from cloudai.util.lazy_imports import lazy
 
@@ -217,13 +217,11 @@ class CloudAIGymEnv(BaseGym):
 
     def _start_trial(self, trial: Trial, executing: dict[int, Trial], followers: dict[int, list[Trial]]) -> None:
         source = copy.deepcopy(self.original_test_run)
-        plan: TrialPlan | None = None
         try:
-            plan = source.test.plan_trial(source, trial.action, trial.env_params)
-            trial.action = copy.deepcopy(plan.action)
-            test_run = plan.test_run
+            action, test_run = source.test.validate_trial(source, trial.action, trial.env_params)
+            trial.action = copy.deepcopy(action)
             test_run.step = self.upcoming_trial
-            if plan.cache_success_only:
+            if test_run.test.cache_success_only:
                 self._success_only_trials.add(id(trial))
                 cached = self.trajectory.find_exact(
                     action=trial.action, env_params=trial.env_params, status="completed"
@@ -251,15 +249,9 @@ class CloudAIGymEnv(BaseGym):
             elif owner is not None:
                 followers.setdefault(owner, []).append(trial)
             else:
-                # Once preparation starts, its resources belong to the runner until
-                # execution stops. A cache hit or in-flight follower never prepares.
-                prepared_plan, plan = plan, None
-                self._prepare_and_submit(trial, prepared_plan, executing)
+                self._prepare_and_submit(trial, test_run, executing)
         except ProposalRejected as exc:
             self._reject_trial(trial, str(exc))
-        finally:
-            if plan is not None:
-                plan.close()
 
     def _reject_trial(self, trial: Trial, message: str) -> None:
         trial.step = None
@@ -268,22 +260,24 @@ class CloudAIGymEnv(BaseGym):
         trial.reward = self.rewards.constraint_failure
         trial.error_message = message
 
-    def _prepare_and_submit(self, trial: Trial, plan: TrialPlan, executing: dict[int, Trial]) -> None:
-        template = plan.test_run
+    def _prepare_and_submit(self, trial: Trial, template: TestRun, executing: dict[int, Trial]) -> None:
+        resources = ExitStack()
         registered = False
         ambiguous_submission = False
         test_run = template
         try:
             template.output_path = self.runner.get_job_output_path(template)
-            test_run = plan.prepare()
-            if test_run.name != template.name or test_run.current_iteration != template.current_iteration:
+            identity = template.name, template.current_iteration
+            step, output_path = template.step, template.output_path
+            test_run = resources.enter_context(template.test.prepare_trial(template))
+            if (test_run.name, test_run.current_iteration) != identity:
                 raise ValueError("Trial preparation must preserve the test name and iteration")
-            test_run.step = template.step
-            test_run.output_path = template.output_path
+            test_run.step = step
+            test_run.output_path = output_path
             if not test_run.test.constraint_check(test_run, self.runner.system):
                 self._reject_trial(trial, "Workload constraints rejected the prepared trial")
                 return
-            self.runner.register_trial_cleanup(test_run, plan.close)
+            self.runner.register_trial_cleanup(test_run, resources.close)
             registered = True
             self._submit_trial(trial, test_run, executing)
         except JobIdRetrievalError:
@@ -296,7 +290,7 @@ class CloudAIGymEnv(BaseGym):
                 if not ambiguous_submission and not any(job.test_run is test_run for job in self.runner.jobs):
                     self.runner.cleanup_trial(test_run)
             else:
-                plan.close()
+                resources.close()
 
     def _submit_trial(self, trial: Trial, test_run: TestRun, executing: dict[int, Trial]) -> None:
         error = "the trial was not started"  # e.g. the runner is shutting down

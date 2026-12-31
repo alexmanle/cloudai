@@ -16,14 +16,16 @@
 
 import copy
 from abc import ABC
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, ClassVar, Dict, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing_extensions import Self
 
 import cloudai.metrics
-from cloudai.core import GitRepo, Installable, JobStatusResult, PythonExecutable, Registry, System, TestRun, TrialPlan
+from cloudai.core import GitRepo, Installable, JobStatusResult, PythonExecutable, Registry, System, TestRun
 
 from ..configurator.env_params import EnvParamSpec
 
@@ -119,6 +121,8 @@ class TestDefinition(BaseModel, ABC):
     predictor: Optional[PredictorConfig] = None
     training_report: Optional[TrainingReportConfig] = None
 
+    cache_success_only: ClassVar[bool] = False
+
     agent: str | None = None
     agent_steps: int = 1
     agent_metrics: list[str] = Field(default=["default"])
@@ -156,9 +160,16 @@ class TestDefinition(BaseModel, ABC):
     def constraint_check(self, tr: TestRun, system: Optional[System]) -> bool:
         return True
 
-    def plan_trial(self, tr: TestRun, action: dict[str, Any], env_params: dict[str, Any]) -> TrialPlan:
-        """Validate an action before cache lookup; defer resource creation to the plan."""
-        return TrialPlan(copy.deepcopy(action), tr.apply_params_set(action, env_params=env_params))
+    def validate_trial(
+        self, tr: TestRun, action: dict[str, Any], env_params: dict[str, Any]
+    ) -> tuple[dict[str, Any], TestRun]:
+        """Return the canonical action and configured run without allocating execution resources."""
+        return copy.deepcopy(action), tr.apply_params_set(action, env_params=env_params)
+
+    @contextmanager
+    def prepare_trial(self, tr: TestRun) -> Iterator[TestRun]:
+        """Yield the execution run; overrides release owned resources in a finally block."""
+        yield tr
 
     @property
     def effective_agent(self) -> str:

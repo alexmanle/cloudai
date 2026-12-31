@@ -42,8 +42,11 @@ class SingleSbatchRunner(SlurmRunner):
         self.system = cast(SlurmSystem, system)
         self.job_name = "cloudai-single-sbatch"
         for tr in test_scenario.test_runs:
-            if type(tr.test).plan_trial is not TestDefinition.plan_trial:
-                raise ValueError("Single-sbatch execution does not support custom trial plans")
+            if (
+                type(tr.test).validate_trial is not TestDefinition.validate_trial
+                or type(tr.test).prepare_trial is not TestDefinition.prepare_trial
+            ):
+                raise ValueError("Single-sbatch execution does not support custom trial hooks")
             if not tr.is_dse_job:
                 continue
             if tr.test.effective_agent != "grid_search":

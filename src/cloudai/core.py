@@ -27,6 +27,7 @@ from ._core.exceptions import (
     JobIdRetrievalError,
     JobSubmissionError,
     MissingTestError,
+    ProposalRejected,
     SystemConfigParsingError,
     TestConfigParsingError,
     TestScenarioParsingError,
@@ -60,7 +61,6 @@ from ._core.test_scenario import (
     TestRun,
     TestScenario,
 )
-from ._core.trial_preparation import ProposalRejected, TrialPlan
 from .configurator.base_agent import BaseAgent, BaseAgentConfig, RewardOverrides
 from .configurator.base_gym import Proposal, Trial
 from .configurator.cloudai_gym import CloudAIGymEnv
@@ -152,7 +152,6 @@ __all__ = [
     "TestScenarioParser",
     "TestScenarioParsingError",
     "Trial",
-    "TrialPlan",
     "UploadStats",
     "case_name",
     "format_validation_error",

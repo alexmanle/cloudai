@@ -18,6 +18,10 @@
 from pydantic_core import ErrorDetails
 
 
+class ProposalRejected(ValueError):
+    """An expected validation failure that can be returned as agent feedback."""
+
+
 class JobSubmissionError(Exception):
     """
     Exception raised for errors that occur during job submission.

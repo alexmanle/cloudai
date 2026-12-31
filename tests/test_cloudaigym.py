@@ -16,7 +16,7 @@
 
 from pathlib import Path
 from typing import cast
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -462,11 +462,11 @@ def test_all_combinations_non_dse(nemorun: NeMoRunTestDefinition, setup_env: tup
     assert len(tr.all_combinations) == 0
 
 
-def test_all_combinations_non_dse_but_with_space(nemorun: NeMoRunTestDefinition, setup_env: tuple[TestRun, Runner]):
+def test_all_combinations_scalar_agent(nemorun: NeMoRunTestDefinition, setup_env: tuple[TestRun, Runner]):
     tr, _ = setup_env
     tr.test = nemorun
-    with patch.object(type(tr.test), "is_dse_job", new_callable=PropertyMock(return_value=True)):
-        assert len(tr.all_combinations) == 0
+    tr.test.agent = "grid_search"
+    assert tr.all_combinations == [{}]
 
 
 def test_all_combinations_dse_on_num_nodes(nemorun: NeMoRunTestDefinition, setup_env: tuple[TestRun, Runner]):
